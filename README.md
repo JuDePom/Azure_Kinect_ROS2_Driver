@@ -18,13 +18,13 @@ This ROS node outputs a variety of sensor data, including:
 - Rectified depth Images in the color camera resolution
 - Rectified color Images in the depth camera resolution
 - The IMU sensor stream
+- The 7-channel microphone array audio stream
 - A TF2 model representing the extrinsic calibration of the camera
 
 The camera is fully configurable using a variety of options which can be specified in ROS2 launch files or on the command line.
 
 However, this node does ***not*** expose all the sensor data from the Azure Kinect Developer Kit hardware. It does not provide access to:
 
-- Microphone array
 - Body tracking
 
 ## Status
@@ -56,6 +56,32 @@ Source your workspace: `source <ROS2 ws>/install/setup.bash`
 or from a file recorded via `k4arecorder`:
 
 `ros2 run azure_kinect_ros2_driver azure_kinect_node --ros-args -p recording_file:=/path/to/myrecording.mkv`
+
+### Audio
+
+The microphone array is published on `k4a/audio/raw` using the message `azure_kinect_ros2_driver/msg/K4aAudio`.
+Samples are interleaved by channel and stored as `int32` values. Timestamps are generated when each buffer is read.
+
+If enabled, the driver also publishes:
+
+- `k4a/audio` as `audio_common_msgs/msg/AudioStamped` for compatibility with `audio_common` (ROS 2).
+- `k4a/audio/array` as `std_msgs/msg/Float32MultiArray` with `layout.dim = ["channels", "frames"]`, where
+  data is deinterleaved to channel-major order and scaled to `[-1.0, 1.0)` (float32). This topic has no header;
+  use `k4a/audio` for timestamps if needed.
+
+Audio is only supported for live devices (not playback).
+
+Parameters:
+
+- `audio_enabled` (bool, default: true)
+- `audio_device` (string, default: "") ALSA device name. If empty, the driver attempts to auto-detect a Kinect device.
+- `audio_sample_rate` (int, default: 48000)
+- `audio_channels` (int, default: 7)
+- `audio_frames_per_buffer` (int, default: 480)
+- `audio_format` (string, default: "s32") Options: `s32`, `s16`
+- `audio_frame_id` (string, default: "camera_base")
+- `audio_common_enabled` (bool, default: true)
+- `audio_multiarray_enabled` (bool, default: false)
 
 A simple Python-based subscriber is included to visualize some of the data being published. An `image_proc` node is used
 to undistort the images. Install via `sudo apt install ros-<$ROS2_DISTRO>-image-pipeline`
