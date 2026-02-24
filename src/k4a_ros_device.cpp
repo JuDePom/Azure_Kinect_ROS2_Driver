@@ -8,15 +8,19 @@
 
 // System headers
 //
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cstring>
 #include <thread>
 
 // Library headers
 //
 #include <angles/angles.h>
-#include <cv_bridge/cv_bridge.h>
+#include <cv_bridge/cv_bridge.hpp>
 #include <k4a/k4a.hpp>
 
-//#include <sensor_msgs/distortion_models.hpp>
+#include <sensor_msgs/distortion_models.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 
@@ -24,6 +28,78 @@
 // Project headers
 //
 #include "azure_kinect_ros2_driver/k4a_ros_types.h"
+
+namespace
+{
+constexpr int kAudioCommonFormatFloat32 = 1;
+constexpr int kAudioCommonFormatInt32 = 2;
+constexpr int kAudioCommonFormatInt16 = 8;
+constexpr float kAudioS16Scale = 1.0f / 32768.0f;
+constexpr float kAudioS32Scale = 1.0f / 2147483648.0f;
+
+std::string ToLower(const std::string& input)
+{
+  std::string output = input;
+  std::transform(output.begin(), output.end(), output.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return output;
+}
+
+bool ContainsIgnoreCase(const std::string& haystack, const std::string& needle)
+{
+  if (needle.empty())
+  {
+    return true;
+  }
+  return ToLower(haystack).find(ToLower(needle)) != std::string::npos;
+}
+
+std::string FindKinectAudioDevice(K4AROS2Device* device)
+{
+  void** hints = nullptr;
+  if (snd_device_name_hint(-1, "pcm", &hints) < 0 || hints == nullptr)
+  {
+    return "";
+  }
+
+  std::string match;
+  for (void** hint = hints; *hint != nullptr; ++hint)
+  {
+    char* name = snd_device_name_get_hint(*hint, "NAME");
+    char* desc = snd_device_name_get_hint(*hint, "DESC");
+    char* ioid = snd_device_name_get_hint(*hint, "IOID");
+
+    RCLCPP_INFO_STREAM(device->get_logger(), "Found: " << name << " " << desc << " " << ioid);
+
+    bool is_input = (ioid == nullptr) || (std::strcmp(ioid, "Input") == 0);
+    if (is_input)
+    {
+      std::string name_str = name ? name : "";
+      std::string desc_str = desc ? desc : "";
+      if (ContainsIgnoreCase(name_str, "Azure") ||
+          ContainsIgnoreCase(name_str, "Kinect") ||
+          ContainsIgnoreCase(desc_str, "Azure Kinect") ||
+          ContainsIgnoreCase(desc_str, "Kinect") ||
+          ContainsIgnoreCase(desc_str, "Microphone Array"))
+      {
+        match = name_str;
+      }
+    }
+
+    free(name);
+    free(desc);
+    free(ioid);
+
+    if (!match.empty())
+    {
+      break;
+    }
+  }
+
+  snd_device_name_free_hint(hints);
+  return match;
+}
+}  // namespace
 
 
 
@@ -35,7 +111,8 @@ using namespace std;
 K4AROS2Device::K4AROS2Device()
     : Node("k4a_ros2_node"),
       last_capture_time_usec_(0),
-      qos_(1),
+      video_qos_(1),
+      audio_qos_(1),
       last_imu_time_usec_(0),
       process_cloud_(false),
       imu_stream_end_of_file_(false)
@@ -50,24 +127,40 @@ K4AROS2Device::K4AROS2Device()
 
   // Declare the params
   std::string pSensorSn = this->declare_parameter<std::string>("sensor_sn", "");
+
   this->declare_parameter<bool>("depth_enabled", true);
   this->declare_parameter<std::string>("depth_mode", "NFOV_UNBINNED");
   this->declare_parameter<bool>("color_enabled", true);
   std::string pColorFormat = this->declare_parameter<std::string>("color_format", "bgra");
   this->declare_parameter<std::string>("color_resolution", "1536P");
   this->declare_parameter<int>("fps", 30);
-  this->declare_parameter<bool>("point_cloud", false);
-  this->declare_parameter<bool>("rgb_point_cloud", false);
+  this->declare_parameter<bool>("point_cloud", true);
+  this->declare_parameter<bool>("rgb_point_cloud", true);
   this->declare_parameter<bool>("point_cloud_in_depth_frame", true);
+
   this->declare_parameter<std::string>("tf_prefix", std::string());
   std::string pRecordingFile = this->declare_parameter<std::string>("recording_file", "");
   this->declare_parameter<bool>("recording_loop_enabled", false);
+
   this->declare_parameter<bool>("body_tracking_enabled", false);
+
   this->declare_parameter<int>("imu_rate_target", 100);
   this->declare_parameter<bool>("rescale_ir_to_mono8", false);
-  this->declare_parameter<float>("ir_mono8_scaling_factor", 1.0f);;
+  this->declare_parameter<float>("ir_mono8_scaling_factor", 1.0f);
+
   this->declare_parameter<int>("wired_sync_mode", 0);
   this->declare_parameter<int>("subordinate_delay_off_master_usec", 0);
+
+  this->declare_parameter<bool>("audio_enabled", true);
+  this->declare_parameter<bool>("audio_common_enabled", true);
+  this->declare_parameter<bool>("audio_multiarray_enabled", false);
+
+  this->declare_parameter<std::string>("audio_device", "");
+  this->declare_parameter<int>("audio_sample_rate", 48000);
+  this->declare_parameter<int>("audio_channels", 7);
+  this->declare_parameter<int>("audio_frames_per_buffer", 480);
+  this->declare_parameter<std::string>("audio_format", "s32");
+  this->declare_parameter<std::string>("audio_frame_id", "camera_base");
 
   // TODO: QoS
   //int pQosReliability = this->declare_parameter<int>("qos_reliability", 1);
@@ -167,16 +260,35 @@ K4AROS2Device::K4AROS2Device()
     // Print all parameters
     RCLCPP_INFO(this->get_logger(), "K4A Parameters:");
 
-    std::vector<std::string> param_names = {"sensor_sn", "depth_enabled", "depth_mode","color_enabled",
-                                            "color_format", "color_resolution","fps", "point_cloud",
-                                            "rgb_point_cloud", "point_cloud_in_depth_frame", "tf_prefix",
-                                            "recording_file", "recording_loop_enabled", "imu_rate_target",
-                                            "wired_sync_mode", "subordinate_delay_off_master_usec"};
+    std::vector<std::string> param_names = {
+      // Sensor serial number
+      "sensor_sn",
+
+      // Camera
+      "depth_enabled", "depth_mode",
+      "color_enabled", "color_format", "color_resolution", "fps",
+      "point_cloud", "rgb_point_cloud", "point_cloud_in_depth_frame",
+      
+      // TF & IMU
+      "tf_prefix",
+      "recording_file", "recording_loop_enabled",
+      "imu_rate_target",
+      
+      // Sync
+      "wired_sync_mode", "subordinate_delay_off_master_usec",
+
+      // Microphone Array
+      "audio_enabled", "audio_common_enabled", "audio_multiarray_enabled",
+      "audio_device", "audio_sample_rate", "audio_channels",
+      "audio_frames_per_buffer", "audio_format", "audio_frame_id"
+    };
+
     std::vector<rclcpp::Parameter> params = this->get_parameters(param_names);
     for (auto &param : params)
     {
       RCLCPP_INFO(this->get_logger(), "param name: %s, value: %s",
-                  param.get_name().c_str(), param.value_to_string().c_str());
+        param.get_name().c_str(), param.value_to_string().c_str()
+      );
     }
 
 
@@ -202,7 +314,7 @@ K4AROS2Device::K4AROS2Device()
       {
         device = k4a::device::open(i);
       }
-      catch (exception)
+      catch (...)
       {
         RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to open K4A device at index " << i);
         continue;
@@ -238,23 +350,32 @@ K4AROS2Device::K4AROS2Device()
 
     k4a_hardware_version_t version_info = k4a_device_.get_version();
 
-    RCLCPP_INFO(this->get_logger(), "RGB Version: %d.%d.%d", version_info.rgb.major, version_info.rgb.minor, version_info.rgb.iteration);
+    RCLCPP_INFO(this->get_logger(), "RGB Version: %d.%d.%d",
+      version_info.rgb.major, version_info.rgb.minor, version_info.rgb.iteration
+    );
 
-    RCLCPP_INFO(this->get_logger(), "Depth Version: %d.%d.%d", version_info.depth.major, version_info.depth.minor,
-             version_info.depth.iteration);
+    RCLCPP_INFO(this->get_logger(), "Depth Version: %d.%d.%d",
+      version_info.depth.major, version_info.depth.minor, version_info.depth.iteration
+    );
 
-    RCLCPP_INFO(this->get_logger(), "Audio Version: %d.%d.%d", version_info.audio.major, version_info.audio.minor,
-             version_info.audio.iteration);
+    RCLCPP_INFO(this->get_logger(), "Audio Version: %d.%d.%d",
+      version_info.audio.major, version_info.audio.minor, version_info.audio.iteration
+    );
 
-    RCLCPP_INFO(this->get_logger(), "Depth Sensor Version: %d.%d.%d", version_info.depth_sensor.major, version_info.depth_sensor.minor,
-             version_info.depth_sensor.iteration);
+    RCLCPP_INFO(this->get_logger(), "Depth Sensor Version: %d.%d.%d",
+      version_info.depth_sensor.major, version_info.depth_sensor.minor, version_info.depth_sensor.iteration
+    );
   }
 
 
   // TODO: QoS Params
-  qos_.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);
-  qos_.reliability(RMW_QOS_POLICY_RELIABILITY_RELIABLE);
-  qos_.durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL);
+  video_qos_.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);
+  video_qos_.reliability(RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT);
+  video_qos_.durability(RMW_QOS_POLICY_DURABILITY_VOLATILE);
+
+  audio_qos_.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);
+  audio_qos_.reliability(RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT);
+  audio_qos_.durability(RMW_QOS_POLICY_DURABILITY_VOLATILE);
 
   std::string topic_prefix = "k4a/";
 
@@ -269,56 +390,57 @@ K4AROS2Device::K4AROS2Device()
 
     // I guess CompressedImage cannot use CameraPublisher. It needs its own separate publishers for the image
     // and the camera_info. https://answers.ros.org/question/385599/how-to-publish-a-compressedimage-in-ros2-foxy/
-    rgb_jpeg_publisher_ = this->create_publisher<sensor_msgs::msg::CompressedImage>(
-        "rgb/image_raw/compressed", qos_);
+    rgb_jpeg_publisher_ = this->create_publisher<sensor_msgs::msg::CompressedImage>("rgb/image_raw/compressed", video_qos_);
+    rgb_cam_info_jpeg_publisher_ = this->create_publisher<sensor_msgs::msg::CameraInfo>("rgb/camera_info", video_qos_);
 
-    rgb_cam_info_jpeg_publisher_ = this->create_publisher<sensor_msgs::msg::CameraInfo>(
-        "rgb/camera_info", qos_);
-
-    RCLCPP_INFO_STREAM(this->get_logger(),
-                       "Advertised on topic: " << rgb_jpeg_publisher_->get_topic_name());
+    RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << rgb_jpeg_publisher_->get_topic_name());
   }
   else if (pColorFormat == "bgra")
   {
-    rgb_raw_publisher_ = image_transport::create_camera_publisher(this,
-                                                                  topic_prefix + "rgb/image_raw",
-                                                                  qos_.get_rmw_qos_profile());
-    RCLCPP_INFO_STREAM(this->get_logger(),
-                       "Advertised on topic: " << rgb_raw_publisher_.getTopic());
+    rgb_raw_publisher_ = image_transport::create_camera_publisher(this, topic_prefix + "rgb/image_raw", video_qos_.get_rmw_qos_profile());
+
+    RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << rgb_raw_publisher_.getTopic());
   }
 
-  depth_raw_publisher_ = image_transport::create_camera_publisher(this,
-                                                                  topic_prefix + "depth/image_raw",
-                                                                  qos_.get_rmw_qos_profile());
-  RCLCPP_INFO_STREAM(this->get_logger(),
-                     "Advertised on topic: " << depth_raw_publisher_.getTopic());
+  depth_raw_publisher_ = image_transport::create_camera_publisher(this, topic_prefix + "depth/image_raw", video_qos_.get_rmw_qos_profile());
+  depth_rect_publisher_ = image_transport::create_camera_publisher(this,topic_prefix + "depth_to_rgb/image_raw", video_qos_.get_rmw_qos_profile());
+  rgb_rect_publisher_ = image_transport::create_camera_publisher(this,  topic_prefix + "rgb_to_depth/image_raw", video_qos_.get_rmw_qos_profile());
+  ir_raw_publisher_ = image_transport::create_camera_publisher(this, topic_prefix + "ir/image_raw", video_qos_.get_rmw_qos_profile());
+  imu_orientation_publisher_ = create_publisher<sensor_msgs::msg::Imu>(topic_prefix + "imu", video_qos_);
+  
+  RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << depth_raw_publisher_.getTopic());
+  RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << depth_rect_publisher_.getTopic());
+  RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << rgb_rect_publisher_.getTopic());
+  RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << ir_raw_publisher_.getTopic());
+  RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << imu_orientation_publisher_->get_topic_name());
 
-  depth_rect_publisher_ = image_transport::create_camera_publisher(this,
-                                                                   topic_prefix + "depth_to_rgb/image_raw",
-                                                                   qos_.get_rmw_qos_profile());
-  RCLCPP_INFO_STREAM(this->get_logger(),
-                     "Advertised on topic: " << depth_rect_publisher_.getTopic());
-  rgb_rect_publisher_ = image_transport::create_camera_publisher(this,
-                                                                 topic_prefix + "rgb_to_depth/image_raw",
-                                                                 qos_.get_rmw_qos_profile());
-  RCLCPP_INFO_STREAM(this->get_logger(),
-                     "Advertised on topic: " << rgb_rect_publisher_.getTopic());
-  ir_raw_publisher_ = image_transport::create_camera_publisher(this,
-                                                               topic_prefix + "ir/image_raw",
-                                                               qos_.get_rmw_qos_profile());
-  RCLCPP_INFO_STREAM(this->get_logger(),
-                     "Advertised on topic: " << ir_raw_publisher_.getTopic());
-
-  imu_orientation_publisher_ = create_publisher<sensor_msgs::msg::Imu>(topic_prefix + "imu",
-                                                                       qos_);
-  RCLCPP_INFO_STREAM(get_logger(),
-                     "Advertised on topic: " << imu_orientation_publisher_->get_topic_name());
 
   if (this->get_parameter("point_cloud").as_bool() || this->get_parameter("rgb_point_cloud").as_bool()) {
     process_cloud_ = true;
-    pointcloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(topic_prefix + "points2",
-                                                                            qos_);
+    pointcloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(topic_prefix + "points2", video_qos_);
   }
+
+
+  if (this->get_parameter("audio_enabled").as_bool())
+  {
+    audio_publisher_ = create_publisher<azure_kinect_ros2_driver::msg::K4aAudio>(topic_prefix + "audio/raw", audio_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_publisher_->get_topic_name());
+  }
+  if (this->get_parameter("audio_common_enabled").as_bool())
+  {
+    audio_common_publisher_ = create_publisher<audio_common_msgs::msg::AudioStamped>(topic_prefix + "audio", audio_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_common_publisher_->get_topic_name());
+  }
+  if (this->get_parameter("audio_multiarray_enabled").as_bool())
+  {
+    audio_multiarray_publisher_ = create_publisher<std_msgs::msg::Float32MultiArray>(topic_prefix + "audio/array", audio_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_multiarray_publisher_->get_topic_name());
+  }
+
+
 
 }
 
@@ -337,8 +459,16 @@ K4AROS2Device::~K4AROS2Device()
   imu_publisher_thread_.join();
   RCLCPP_INFO(this->get_logger(), "IMU publisher thread joined");
 
+  if (audio_publisher_thread_.joinable())
+  {
+    RCLCPP_INFO(this->get_logger(), "Joining audio publisher thread");
+    audio_publisher_thread_.join();
+    RCLCPP_INFO(this->get_logger(), "Audio publisher thread joined");
+  }
+
   stopCameras();
   stopImu();
+  stopAudio();
 
   if (k4a_playback_handle_)
   {
@@ -408,6 +538,192 @@ k4a_result_t K4AROS2Device::startImu()
   return K4A_RESULT_SUCCEEDED;
 }
 
+k4a_result_t K4AROS2Device::startAudio()
+{
+  audio_enabled_ = this->get_parameter("audio_enabled").as_bool();
+  if (!audio_enabled_)
+  {
+    return K4A_RESULT_SUCCEEDED;
+  }
+
+  audio_common_enabled_ = this->get_parameter("audio_common_enabled").as_bool();
+  audio_multiarray_enabled_ = this->get_parameter("audio_multiarray_enabled").as_bool();
+
+  if (k4a_playback_handle_)
+  {
+    RCLCPP_WARN(this->get_logger(), "Audio capture is not supported in playback mode.");
+    return K4A_RESULT_SUCCEEDED;
+  }
+
+  audio_device_ = this->get_parameter("audio_device").as_string();
+  if (audio_device_.empty())
+  {
+    audio_device_ = FindKinectAudioDevice(this);
+  }
+
+  if (audio_device_.empty())
+  {
+    RCLCPP_ERROR(this->get_logger(),
+                 "Audio enabled but no ALSA device was specified or auto-detected. Set audio_device.");
+    return K4A_RESULT_FAILED;
+  }
+
+  int sample_rate_param = this->get_parameter("audio_sample_rate").as_int();
+  int channels_param = this->get_parameter("audio_channels").as_int();
+  int frames_per_buffer_param = this->get_parameter("audio_frames_per_buffer").as_int();
+
+  audio_sample_rate_ = static_cast<unsigned int>(sample_rate_param > 0 ? sample_rate_param : 48000);
+  audio_channels_ = static_cast<unsigned int>(channels_param > 0 ? channels_param : 7);
+  audio_frames_per_buffer_ = static_cast<snd_pcm_uframes_t>(frames_per_buffer_param > 0 ? frames_per_buffer_param : 480);
+
+  audio_frame_id_ = this->get_parameter("audio_frame_id").as_string();
+  if (audio_frame_id_.empty())
+  {
+    audio_frame_id_ = calibration_data_->camera_base_frame_;
+  }
+
+  std::string format = this->get_parameter("audio_format").as_string();
+  if (format == "s16")
+  {
+    audio_format_ = SND_PCM_FORMAT_S16_LE;
+    audio_common_format_ = kAudioCommonFormatInt16;
+  }
+  else if (format == "s32")
+  {
+    audio_format_ = SND_PCM_FORMAT_S32_LE;
+    audio_common_format_ = kAudioCommonFormatInt32;
+  }
+  else
+  {
+    RCLCPP_WARN_STREAM(this->get_logger(), "Unsupported audio_format '" << format << "'. Using s32.");
+    audio_format_ = SND_PCM_FORMAT_S32_LE;
+    audio_common_format_ = kAudioCommonFormatInt32;
+  }
+
+  if (!audio_publisher_)
+  {
+    audio_publisher_ = create_publisher<azure_kinect_ros2_driver::msg::K4aAudio>("k4a/audio/raw", video_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_publisher_->get_topic_name());
+  }
+  if (audio_common_enabled_ && !audio_common_publisher_)
+  {
+    audio_common_publisher_ = create_publisher<audio_common_msgs::msg::AudioStamped>("k4a/audio", video_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_common_publisher_->get_topic_name());
+  }
+  if (audio_multiarray_enabled_ && !audio_multiarray_publisher_)
+  {
+    audio_multiarray_publisher_ = create_publisher<std_msgs::msg::Float32MultiArray>("k4a/audio/array", video_qos_);
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Advertised on topic: " << audio_multiarray_publisher_->get_topic_name());
+  }
+
+  int rc = snd_pcm_open(&audio_pcm_handle_, audio_device_.c_str(), SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to open ALSA device '" << audio_device_ << "': "
+                                                                           << snd_strerror(rc));
+    audio_pcm_handle_ = nullptr;
+    return K4A_RESULT_FAILED;
+  }
+
+  snd_pcm_hw_params_t* hw_params = nullptr;
+  snd_pcm_hw_params_alloca(&hw_params);
+
+  rc = snd_pcm_hw_params_any(audio_pcm_handle_, hw_params);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA hw_params_any failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  rc = snd_pcm_hw_params_set_access(audio_pcm_handle_, hw_params, SND_PCM_ACCESS_RW_INTERLEAVED);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA set_access failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  rc = snd_pcm_hw_params_set_format(audio_pcm_handle_, hw_params, audio_format_);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA set_format failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  rc = snd_pcm_hw_params_set_channels(audio_pcm_handle_, hw_params, audio_channels_);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA set_channels failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  unsigned int rate = audio_sample_rate_;
+  int dir = 0;
+  rc = snd_pcm_hw_params_set_rate_near(audio_pcm_handle_, hw_params, &rate, &dir);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA set_rate failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+  if (rate != audio_sample_rate_)
+  {
+    RCLCPP_WARN_STREAM(this->get_logger(), "Audio sample rate adjusted to " << rate << " Hz");
+    audio_sample_rate_ = rate;
+  }
+
+  snd_pcm_uframes_t period_frames = audio_frames_per_buffer_;
+  rc = snd_pcm_hw_params_set_period_size_near(audio_pcm_handle_, hw_params, &period_frames, &dir);
+  if (rc < 0)
+  {
+    RCLCPP_WARN_STREAM(this->get_logger(), "ALSA set_period_size failed: " << snd_strerror(rc));
+  }
+  else
+  {
+    audio_frames_per_buffer_ = period_frames;
+  }
+
+  rc = snd_pcm_hw_params(audio_pcm_handle_, hw_params);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA hw_params failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  rc = snd_pcm_prepare(audio_pcm_handle_);
+  if (rc < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA prepare failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  rc = snd_pcm_start(audio_pcm_handle_);
+  if (rc < 0) {
+    RCLCPP_ERROR_STREAM(this->get_logger(),
+                        "ALSA start failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  RCLCPP_INFO_STREAM(this->get_logger(), "Audio capture configured: device=" << audio_device_
+                                                                             << " rate=" << audio_sample_rate_
+                                                                             << " channels=" << audio_channels_
+                                                                             << " frames_per_buffer="
+                                                                             << audio_frames_per_buffer_);
+
+  audio_publisher_thread_ = thread(&K4AROS2Device::audioPublisherThread, this);
+
+  return K4A_RESULT_SUCCEEDED;
+}
+
 void K4AROS2Device::stopCameras()
 {
   if (k4a_device_)
@@ -424,6 +740,16 @@ void K4AROS2Device::stopImu()
   if (k4a_device_)
   {
     k4a_device_.stop_imu();
+  }
+}
+
+void K4AROS2Device::stopAudio()
+{
+  if (audio_pcm_handle_)
+  {
+    snd_pcm_drop(audio_pcm_handle_);
+    snd_pcm_close(audio_pcm_handle_);
+    audio_pcm_handle_ = nullptr;
   }
 }
 
@@ -773,7 +1099,7 @@ void K4AROS2Device::framePublisherThread()
 {
   rclcpp::Rate loop_rate(this->get_parameter("fps").as_int());
 
-  k4a_wait_result_t wait_result;
+  // k4a_wait_result_t wait_result;
   k4a_result_t result;
 
   std::shared_ptr<sensor_msgs::msg::CameraInfo> rgb_raw_camera_info = std::make_shared<sensor_msgs::msg::CameraInfo>();
@@ -1261,6 +1587,167 @@ void K4AROS2Device::imuPublisherThread()
 
     RCLCPP_DEBUG(this->get_logger(), "Frame grab cycle complete, sleeping...");
     loop_rate.sleep();
+  }
+}
+
+void K4AROS2Device::audioPublisherThread()
+{
+  if (!audio_pcm_handle_)
+  {
+    return;
+  }
+
+  const bool format_is_s16 = (audio_format_ == SND_PCM_FORMAT_S16_LE);
+  const size_t buffer_samples = static_cast<size_t>(audio_frames_per_buffer_) * audio_channels_;
+  std::vector<int16_t> audio_buffer_s16;
+  std::vector<int32_t> audio_buffer_s32;
+  if (format_is_s16)
+  {
+    audio_buffer_s16.resize(buffer_samples);
+  }
+  else
+  {
+    audio_buffer_s32.resize(buffer_samples);
+  }
+
+  RCLCPP_INFO(this->get_logger(), "Starting audio capture loop...");
+  while (running_ && rclcpp::ok())
+  {
+    int wait_rc = snd_pcm_wait(audio_pcm_handle_, 2000);
+    if (wait_rc == 0)
+    {
+      RCLCPP_INFO(this->get_logger(), "Timeout... have you started listening ?");
+      continue;
+    }
+    if (wait_rc < 0)
+    {
+      int recover_rc = snd_pcm_recover(audio_pcm_handle_, wait_rc, 1);
+      if (recover_rc < 0)
+      {
+        RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA wait error: " << snd_strerror(wait_rc));
+        continue;
+      }
+    }
+
+    snd_pcm_sframes_t frames = snd_pcm_readi(audio_pcm_handle_,
+                                             format_is_s16 ? static_cast<void*>(audio_buffer_s16.data())
+                                                           : static_cast<void*>(audio_buffer_s32.data()),
+                                             audio_frames_per_buffer_);
+    if (frames == -EAGAIN)
+    {
+      continue;
+    }
+    if (frames == -EPIPE)
+    {
+      snd_pcm_prepare(audio_pcm_handle_);
+      continue;
+    }
+    if (frames < 0)
+    {
+      int recover_rc = snd_pcm_recover(audio_pcm_handle_, static_cast<int>(frames), 1);
+      if (recover_rc < 0)
+      {
+        RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA read error: " << snd_strerror(static_cast<int>(frames)));
+        continue;
+      }
+      continue;
+    }
+
+    if (frames == 0)
+    {
+      continue;
+    }
+
+    const bool publish_k4a = audio_publisher_ && audio_publisher_->get_subscription_count() > 0;
+    const bool publish_common = audio_common_enabled_ && audio_common_publisher_ &&
+                                audio_common_publisher_->get_subscription_count() > 0;
+    const bool publish_multiarray = audio_multiarray_enabled_ && audio_multiarray_publisher_ &&
+                                    audio_multiarray_publisher_->get_subscription_count() > 0;
+
+    if (!publish_k4a && !publish_common && !publish_multiarray)
+    {
+      continue;
+    }
+
+    const size_t frames_count = static_cast<size_t>(frames);
+    const size_t channels = static_cast<size_t>(audio_channels_);
+    const size_t sample_count = frames_count * channels;
+
+    if (publish_k4a)
+    {
+      auto msg = std::make_shared<azure_kinect_ros2_driver::msg::K4aAudio>();
+      msg->header.stamp = this->now();
+      msg->header.frame_id = calibration_data_->tf_prefix_ + audio_frame_id_;
+      msg->sample_rate = audio_sample_rate_;
+      msg->channels = static_cast<uint8_t>(audio_channels_);
+      msg->frame_samples = static_cast<uint32_t>(frames);
+      msg->data.resize(sample_count);
+
+      if (format_is_s16)
+      {
+        for (size_t i = 0; i < sample_count; ++i)
+        {
+          msg->data[i] = static_cast<int32_t>(audio_buffer_s16[i]);
+        }
+      }
+      else
+      {
+        std::copy_n(audio_buffer_s32.data(), sample_count, msg->data.begin());
+      }
+
+      audio_publisher_->publish(*msg);
+    }
+
+    if (publish_common)
+    {
+      audio_common_msgs::msg::AudioStamped msg;
+      msg.header.stamp = this->now();
+      msg.header.frame_id = calibration_data_->tf_prefix_ + audio_frame_id_;
+      msg.audio.info.format = audio_common_format_;
+      msg.audio.info.channels = static_cast<int32_t>(audio_channels_);
+      msg.audio.info.rate = static_cast<int32_t>(audio_sample_rate_);
+      msg.audio.info.chunk = static_cast<int32_t>(frames);
+
+      if (audio_common_format_ == kAudioCommonFormatInt16)
+      {
+        msg.audio.audio_data.int16_data.assign(audio_buffer_s16.begin(), audio_buffer_s16.begin() + sample_count);
+      }
+      else
+      {
+        msg.audio.audio_data.int32_data.assign(audio_buffer_s32.begin(), audio_buffer_s32.begin() + sample_count);
+      }
+
+      audio_common_publisher_->publish(msg);
+    }
+
+    if (publish_multiarray)
+    {
+      const float scale = format_is_s16 ? kAudioS16Scale : kAudioS32Scale;
+      std_msgs::msg::Float32MultiArray msg;
+      msg.layout.dim.resize(2);
+      msg.layout.dim[0].label = "channels";
+      msg.layout.dim[0].size = static_cast<uint32_t>(channels);
+      msg.layout.dim[0].stride = static_cast<uint32_t>(frames_count);
+      msg.layout.dim[1].label = "frames";
+      msg.layout.dim[1].size = static_cast<uint32_t>(frames_count);
+      msg.layout.dim[1].stride = 1;
+      msg.layout.data_offset = 0;
+      msg.data.resize(sample_count);
+
+      for (size_t channel = 0; channel < channels; ++channel)
+      {
+        for (size_t frame = 0; frame < frames_count; ++frame)
+        {
+          const size_t interleaved_idx = frame * channels + channel;
+          const size_t out_idx = channel * frames_count + frame;
+          const float sample = format_is_s16 ? static_cast<float>(audio_buffer_s16[interleaved_idx])
+                                             : static_cast<float>(audio_buffer_s32[interleaved_idx]);
+          msg.data[out_idx] = sample * scale;
+        }
+      }
+
+      audio_multiarray_publisher_->publish(msg);
+    }
   }
 }
 

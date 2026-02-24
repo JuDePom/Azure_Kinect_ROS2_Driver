@@ -10,15 +10,18 @@
 #include <mutex>
 #include <thread>
 #include <map>
+#include <string>
 
 // Library headers
 //
+#include <alsa/asoundlib.h>
 #include <image_transport/camera_publisher.hpp>
 #include <image_transport/image_transport.hpp>
 #include <image_transport/publisher.hpp>
 #include <k4a/k4a.h>
 #include <rclcpp/rclcpp.hpp>
 
+#include <audio_common_msgs/msg/audio_stamped.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 
 #include <sensor_msgs/msg/compressed_image.hpp>
@@ -26,6 +29,7 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/temperature.h>
+#include <std_msgs/msg/float32_multi_array.hpp>
 #include <k4arecord/playback.hpp>
 
 
@@ -34,6 +38,7 @@
 //
 #include "azure_kinect_ros2_driver/k4a_calibration_transform_data.h"
 #include "azure_kinect_ros2_driver/k4a_ros_device_params.h"
+#include "azure_kinect_ros2_driver/msg/k4a_audio.hpp"
 
 
 
@@ -48,9 +53,11 @@ class K4AROS2Device : public rclcpp::Node
 
     k4a_result_t startCameras();
     k4a_result_t startImu();
+    k4a_result_t startAudio();
 
     void stopCameras();
     void stopImu();
+    void stopAudio();
 
     // Get camera calibration information for the depth camera
     //void getDepthCameraInfo(std::shared_ptr<sensor_msgs::msg::CameraInfo> camera_info);
@@ -84,6 +91,7 @@ class K4AROS2Device : public rclcpp::Node
 
     void framePublisherThread();
     void imuPublisherThread();
+    void audioPublisherThread();
 
     // Gets a timestap from one of the captures images
     std::chrono::microseconds getCaptureTimestamp(const k4a::capture& capture);
@@ -106,9 +114,6 @@ class K4AROS2Device : public rclcpp::Node
     // When using IMU throttling, computes a mean measurement from a set of IMU samples
     k4a_imu_sample_t computeMeanIMUSample(const std::vector<k4a_imu_sample_t>& samples);
 
-    // TODO: QoS Params
-    rclcpp::QoS qos_;
-
     image_transport::CameraPublisher rgb_raw_publisher_;
 
     std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::CameraInfo>> rgb_cam_info_jpeg_publisher_;
@@ -120,6 +125,9 @@ class K4AROS2Device : public rclcpp::Node
     image_transport::CameraPublisher ir_raw_publisher_;
 
     std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::Imu>> imu_orientation_publisher_;
+    std::shared_ptr<rclcpp::Publisher<azure_kinect_ros2_driver::msg::K4aAudio>> audio_publisher_;
+    std::shared_ptr<rclcpp::Publisher<audio_common_msgs::msg::AudioStamped>> audio_common_publisher_;
+    std::shared_ptr<rclcpp::Publisher<std_msgs::msg::Float32MultiArray>> audio_multiarray_publisher_;
 
     std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pointcloud_publisher_;
 
@@ -130,9 +138,6 @@ class K4AROS2Device : public rclcpp::Node
     std::shared_ptr<sensor_msgs::msg::CameraInfo> rgb_rect_camerainfo_msg_;
     std::shared_ptr<sensor_msgs::msg::CameraInfo> depth_rect_camerainfo_msg_;
     std::shared_ptr<sensor_msgs::msg::CameraInfo> depth_raw_camerainfo_msg_;
-
-    // Are point clouds enabled
-    bool process_cloud_;
 
     // K4A device
     k4a::device k4a_device_;
@@ -150,17 +155,39 @@ class K4AROS2Device : public rclcpp::Node
     volatile bool running_;
 
     // Last capture timestamp for synchronizing playback capture and imu thread
-    std::atomic_int64_t last_capture_time_usec_;
+    std::atomic_uint64_t last_capture_time_usec_;
+
+    // TODO: QoS Params
+    rclcpp::QoS video_qos_;
+    rclcpp::QoS audio_qos_;
 
     // Last imu timestamp for synchronizing playback capture and imu thread
     std::atomic_uint64_t last_imu_time_usec_;
+
+    // Are point clouds enabled
+    bool process_cloud_;
+
     std::atomic_bool imu_stream_end_of_file_;
 
     // Threads
     std::thread frame_publisher_thread_;
     std::thread imu_publisher_thread_;
+    std::thread audio_publisher_thread_;
 
     std::map< std::string, std::pair<rclcpp::Duration, rclcpp::Duration> > map_min_max_;
+
+    // Audio capture
+    snd_pcm_t* audio_pcm_handle_ = nullptr;
+    snd_pcm_format_t audio_format_ = SND_PCM_FORMAT_S32_LE;
+    unsigned int audio_sample_rate_ = 48000;
+    unsigned int audio_channels_ = 7;
+    snd_pcm_uframes_t audio_frames_per_buffer_ = 480;
+    std::string audio_device_;
+    std::string audio_frame_id_;
+    bool audio_enabled_ = false;
+    bool audio_common_enabled_ = false;
+    bool audio_multiarray_enabled_ = false;
+    int audio_common_format_ = 0;
 };
 
 #endif  // K4A_ROS_DEVICE_H
