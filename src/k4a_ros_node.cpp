@@ -42,11 +42,9 @@ int main(int argc, char ** argv)
     return -2;
   }
 
-  result = node->startAudio();
-  if (result != K4A_RESULT_SUCCEEDED)
+  if (node->startAudio() != K4A_RESULT_SUCCEEDED)
   {
-    RCLCPP_ERROR(node->get_logger(), "Failed to start audio");
-    return -3;
+    RCLCPP_WARN(node->get_logger(), "Failed to start audio. Continuing without audio.");
   }
 
   RCLCPP_INFO(node->get_logger(), "K4A Started");

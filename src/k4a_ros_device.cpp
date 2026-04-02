@@ -151,7 +151,7 @@ K4AROS2Device::K4AROS2Device()
   this->declare_parameter<int>("wired_sync_mode", 0);
   this->declare_parameter<int>("subordinate_delay_off_master_usec", 0);
 
-  this->declare_parameter<bool>("audio_enabled", true);
+  this->declare_parameter<bool>("audio_enabled", false);
   this->declare_parameter<bool>("audio_common_enabled", true);
   this->declare_parameter<bool>("audio_multiarray_enabled", false);
 
@@ -426,18 +426,19 @@ K4AROS2Device::K4AROS2Device()
     audio_publisher_ = create_publisher<azure_kinect_ros2_driver::msg::K4aAudio>(topic_prefix + "audio/raw", audio_qos_);
     RCLCPP_INFO_STREAM(get_logger(),
                        "Advertised on topic: " << audio_publisher_->get_topic_name());
-  }
-  if (this->get_parameter("audio_common_enabled").as_bool())
-  {
-    audio_common_publisher_ = create_publisher<audio_common_msgs::msg::AudioStamped>(topic_prefix + "audio", audio_qos_);
-    RCLCPP_INFO_STREAM(get_logger(),
-                       "Advertised on topic: " << audio_common_publisher_->get_topic_name());
-  }
-  if (this->get_parameter("audio_multiarray_enabled").as_bool())
-  {
-    audio_multiarray_publisher_ = create_publisher<std_msgs::msg::Float32MultiArray>(topic_prefix + "audio/array", audio_qos_);
-    RCLCPP_INFO_STREAM(get_logger(),
-                       "Advertised on topic: " << audio_multiarray_publisher_->get_topic_name());
+
+    if (this->get_parameter("audio_common_enabled").as_bool())
+    {
+      audio_common_publisher_ = create_publisher<audio_common_msgs::msg::AudioStamped>(topic_prefix + "audio", audio_qos_);
+      RCLCPP_INFO_STREAM(get_logger(),
+                         "Advertised on topic: " << audio_common_publisher_->get_topic_name());
+    }
+    if (this->get_parameter("audio_multiarray_enabled").as_bool())
+    {
+      audio_multiarray_publisher_ = create_publisher<std_msgs::msg::Float32MultiArray>(topic_prefix + "audio/array", audio_qos_);
+      RCLCPP_INFO_STREAM(get_logger(),
+                         "Advertised on topic: " << audio_multiarray_publisher_->get_topic_name());
+    }
   }
 
 

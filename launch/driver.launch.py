@@ -141,6 +141,42 @@ def generate_launch_description():
         'subordinate_delay_off_master_usec',
         default_value="0",
         description="Delay subordinate camera off master camera by specified amount in usec."),
+    DeclareLaunchArgument(
+        'audio_enabled',
+        default_value="false",
+        description="Enable or disable the microphone array capture"),
+    DeclareLaunchArgument(
+        'audio_common_enabled',
+        default_value="true",
+        description="Publish captured audio as audio_common_msgs/AudioStamped on k4a/audio"),
+    DeclareLaunchArgument(
+        'audio_multiarray_enabled',
+        default_value="false",
+        description="Publish captured audio as std_msgs/Float32MultiArray on k4a/audio/array"),
+    DeclareLaunchArgument(
+        'audio_device',
+        default_value="",
+        description="ALSA device name to capture from. If empty, the Kinect microphone array is auto-detected"),
+    DeclareLaunchArgument(
+        'audio_sample_rate',
+        default_value="48000",
+        description="Capture sample rate in Hz"),
+    DeclareLaunchArgument(
+        'audio_channels',
+        default_value="7",
+        description="Number of capture channels"),
+    DeclareLaunchArgument(
+        'audio_frames_per_buffer',
+        default_value="480",
+        description="Number of frames per ALSA period buffer"),
+    DeclareLaunchArgument(
+        'audio_format',
+        default_value="s32",
+        description="Sample format. Valid options: s16, s32"),
+    DeclareLaunchArgument(
+        'audio_frame_id',
+        default_value="camera_base",
+        description="TF frame id used in audio message headers"),
     launch_ros.actions.Node(
         package='azure_kinect_ros2_driver',
         namespace=launch.substitutions.LaunchConfiguration('namespace'),
@@ -167,7 +203,16 @@ def generate_launch_description():
             {'ir_mono8_scaling_factor': launch.substitutions.LaunchConfiguration('ir_mono8_scaling_factor')},
             {'imu_rate_target': launch.substitutions.LaunchConfiguration('imu_rate_target')},
             {'wired_sync_mode': launch.substitutions.LaunchConfiguration('wired_sync_mode')},
-            {'subordinate_delay_off_master_usec': launch.substitutions.LaunchConfiguration('subordinate_delay_off_master_usec')}]),
+            {'subordinate_delay_off_master_usec': launch.substitutions.LaunchConfiguration('subordinate_delay_off_master_usec')},
+            {'audio_enabled': launch.substitutions.LaunchConfiguration('audio_enabled')},
+            {'audio_common_enabled': launch.substitutions.LaunchConfiguration('audio_common_enabled')},
+            {'audio_multiarray_enabled': launch.substitutions.LaunchConfiguration('audio_multiarray_enabled')},
+            {'audio_device': launch.substitutions.LaunchConfiguration('audio_device')},
+            {'audio_sample_rate': launch.substitutions.LaunchConfiguration('audio_sample_rate')},
+            {'audio_channels': launch.substitutions.LaunchConfiguration('audio_channels')},
+            {'audio_frames_per_buffer': launch.substitutions.LaunchConfiguration('audio_frames_per_buffer')},
+            {'audio_format': launch.substitutions.LaunchConfiguration('audio_format')},
+            {'audio_frame_id': launch.substitutions.LaunchConfiguration('audio_frame_id')}]),
     # If flag overwrite_robot_description is set:
     launch_ros.actions.Node(
         package='robot_state_publisher',
