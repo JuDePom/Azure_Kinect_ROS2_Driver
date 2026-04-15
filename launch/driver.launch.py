@@ -177,6 +177,14 @@ def generate_launch_description():
         'audio_frame_id',
         default_value="camera_base",
         description="TF frame id used in audio message headers"),
+    DeclareLaunchArgument(
+        'qos_reliability',
+        default_value="1",
+        description="QoS reliability for all topics. 1: RELIABLE, 2: BEST_EFFORT"),
+    DeclareLaunchArgument(
+        'qos_durability',
+        default_value="1",
+        description="QoS durability for all topics. 1: VOLATILE, 2: TRANSIENT_LOCAL"),
     launch_ros.actions.Node(
         package='azure_kinect_ros2_driver',
         namespace=launch.substitutions.LaunchConfiguration('namespace'),
@@ -212,7 +220,9 @@ def generate_launch_description():
             {'audio_channels': launch.substitutions.LaunchConfiguration('audio_channels')},
             {'audio_frames_per_buffer': launch.substitutions.LaunchConfiguration('audio_frames_per_buffer')},
             {'audio_format': launch.substitutions.LaunchConfiguration('audio_format')},
-            {'audio_frame_id': launch.substitutions.LaunchConfiguration('audio_frame_id')}]),
+            {'audio_frame_id': launch.substitutions.LaunchConfiguration('audio_frame_id')},
+            {'qos_reliability': launch.substitutions.LaunchConfiguration('qos_reliability')},
+            {'qos_durability': launch.substitutions.LaunchConfiguration('qos_durability')}]),
     # If flag overwrite_robot_description is set:
     launch_ros.actions.Node(
         package='robot_state_publisher',

@@ -162,9 +162,9 @@ K4AROS2Device::K4AROS2Device()
   this->declare_parameter<std::string>("audio_format", "s32");
   this->declare_parameter<std::string>("audio_frame_id", "camera_base");
 
-  // TODO: QoS
-  //int pQosReliability = this->declare_parameter<int>("qos_reliability", 1);
-  //int pQosDurability = this->declare_parameter<int>("qos_durability", 1);
+  // 1: RELIABLE, 2: BEST_EFFORT / 1: VOLATILE, 2: TRANSIENT_LOCAL
+  int pQosReliability = this->declare_parameter<int>("qos_reliability", 1);
+  int pQosDurability = this->declare_parameter<int>("qos_durability", 1);
 
   if (pRecordingFile != "")
   {
@@ -368,14 +368,20 @@ K4AROS2Device::K4AROS2Device()
   }
 
 
-  // TODO: QoS Params
+  rmw_qos_reliability_policy_t reliability_policy =
+      (pQosReliability == 2) ? RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT
+                             : RMW_QOS_POLICY_RELIABILITY_RELIABLE;
+  rmw_qos_durability_policy_t durability_policy =
+      (pQosDurability == 2) ? RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL
+                            : RMW_QOS_POLICY_DURABILITY_VOLATILE;
+
   video_qos_.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);
-  video_qos_.reliability(RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT);
-  video_qos_.durability(RMW_QOS_POLICY_DURABILITY_VOLATILE);
+  video_qos_.reliability(reliability_policy);
+  video_qos_.durability(durability_policy);
 
   audio_qos_.history(RMW_QOS_POLICY_HISTORY_KEEP_LAST);
-  audio_qos_.reliability(RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT);
-  audio_qos_.durability(RMW_QOS_POLICY_DURABILITY_VOLATILE);
+  audio_qos_.reliability(reliability_policy);
+  audio_qos_.durability(durability_policy);
 
   std::string topic_prefix = "k4a/";
 
