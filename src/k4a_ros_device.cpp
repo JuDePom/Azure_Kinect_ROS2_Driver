@@ -54,6 +54,38 @@ bool ContainsIgnoreCase(const std::string& haystack, const std::string& needle)
   return ToLower(haystack).find(ToLower(needle)) != std::string::npos;
 }
 
+bool DeviceSupportsCapture(K4AROS2Device* device, const std::string& name)
+{
+  snd_pcm_t* pcm = nullptr;
+  if (snd_pcm_open(&pcm, name.c_str(), SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0)
+  {
+    return false;
+  }
+
+  bool supported = false;
+  snd_pcm_hw_params_t* hw_params = nullptr;
+  snd_pcm_hw_params_alloca(&hw_params);
+  if (snd_pcm_hw_params_any(pcm, hw_params) == 0)
+  {
+    int rate_param = device->get_parameter("audio_sample_rate").as_int();
+    unsigned int rate = static_cast<unsigned int>(rate_param > 0 ? rate_param : 48000);
+    int channels_param = device->get_parameter("audio_channels").as_int();
+    unsigned int channels = static_cast<unsigned int>(channels_param > 0 ? channels_param : 7);
+    snd_pcm_format_t format = SND_PCM_FORMAT_S32_LE;
+    if (device->get_parameter("audio_format").as_string() == "s16")
+    {
+      format = SND_PCM_FORMAT_S16_LE;
+    }
+    int dir = 0;
+    supported = snd_pcm_hw_params_test_format(pcm, hw_params, format) == 0 &&
+                snd_pcm_hw_params_test_channels(pcm, hw_params, channels) == 0 &&
+                snd_pcm_hw_params_test_rate(pcm, hw_params, rate, dir) == 0;
+  }
+
+  snd_pcm_close(pcm);
+  return supported;
+}
+
 std::string FindKinectAudioDevice(K4AROS2Device* device)
 {
   void** hints = nullptr;
@@ -82,7 +114,16 @@ std::string FindKinectAudioDevice(K4AROS2Device* device)
           ContainsIgnoreCase(desc_str, "Kinect") ||
           ContainsIgnoreCase(desc_str, "Microphone Array"))
       {
-        match = name_str;
+        if (DeviceSupportsCapture(device, name_str))
+        {
+          match = name_str;
+        }
+        else
+        {
+          RCLCPP_WARN_STREAM(device->get_logger(),
+                             "Device '" << name_str
+                                        << "' matches but does not support the requested capture format, skipping");
+        }
       }
     }
 
@@ -571,7 +612,8 @@ k4a_result_t K4AROS2Device::startAudio()
   if (audio_device_.empty())
   {
     RCLCPP_ERROR(this->get_logger(),
-                 "Audio enabled but no ALSA device was specified or auto-detected. Set audio_device.");
+                 "Audio enabled but no ALSA device was specified or auto-detected. Set audio_device. "
+                 "List capture devices with 'arecord -l'.");
     return K4A_RESULT_FAILED;
   }
 
@@ -650,6 +692,24 @@ k4a_result_t K4AROS2Device::startAudio()
   if (rc < 0)
   {
     RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA set_access failed: " << snd_strerror(rc));
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  if (snd_pcm_hw_params_test_format(audio_pcm_handle_, hw_params, audio_format_) < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "Audio device '" << audio_device_ << "' does not support format "
+                        << snd_pcm_format_name(audio_format_) << ". Check supported formats with "
+                        << "'arecord --dump-hw-params -D " << audio_device_ << "'");
+    stopAudio();
+    return K4A_RESULT_FAILED;
+  }
+
+  if (snd_pcm_hw_params_test_channels(audio_pcm_handle_, hw_params, audio_channels_) < 0)
+  {
+    RCLCPP_ERROR_STREAM(this->get_logger(), "Audio device '" << audio_device_ << "' does not support "
+                        << audio_channels_ << " channels. Check supported channel counts with "
+                        << "'arecord --dump-hw-params -D " << audio_device_ << "'");
     stopAudio();
     return K4A_RESULT_FAILED;
   }
