@@ -152,12 +152,11 @@ class K4AROS2Device : public rclcpp::Node
     std::chrono::nanoseconds device_to_realtime_offset_{0};
 
     // Thread control
-    volatile bool running_;
+    std::atomic_bool running_{false};
 
     // Last capture timestamp for synchronizing playback capture and imu thread
     std::atomic_uint64_t last_capture_time_usec_;
 
-    // TODO: QoS Params
     rclcpp::QoS video_qos_;
     rclcpp::QoS audio_qos_;
 

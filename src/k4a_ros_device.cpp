@@ -497,15 +497,19 @@ K4AROS2Device::~K4AROS2Device()
   // Start tearing down the publisher threads
   running_ = false;
 
-  // Join the publisher thread
-  RCLCPP_INFO(this->get_logger(), "Joining camera publisher thread");
-  frame_publisher_thread_.join();
-  RCLCPP_INFO(this->get_logger(), "Camera publisher thread joined");
+  if (frame_publisher_thread_.joinable())
+  {
+    RCLCPP_INFO(this->get_logger(), "Joining camera publisher thread");
+    frame_publisher_thread_.join();
+    RCLCPP_INFO(this->get_logger(), "Camera publisher thread joined");
+  }
 
-  // Join the publisher thread
-  RCLCPP_INFO(this->get_logger(), "Joining IMU publisher thread");
-  imu_publisher_thread_.join();
-  RCLCPP_INFO(this->get_logger(), "IMU publisher thread joined");
+  if (imu_publisher_thread_.joinable())
+  {
+    RCLCPP_INFO(this->get_logger(), "Joining IMU publisher thread");
+    imu_publisher_thread_.join();
+    RCLCPP_INFO(this->get_logger(), "IMU publisher thread joined");
+  }
 
   if (audio_publisher_thread_.joinable())
   {
