@@ -1681,6 +1681,8 @@ void K4AROS2Device::audioPublisherThread()
     audio_buffer_s32.resize(buffer_samples);
   }
 
+  int consecutive_errors = 0;
+
   RCLCPP_INFO(this->get_logger(), "Starting audio capture loop...");
   while (running_ && rclcpp::ok())
   {
@@ -1696,6 +1698,8 @@ void K4AROS2Device::audioPublisherThread()
       if (recover_rc < 0)
       {
         RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA wait error: " << snd_strerror(wait_rc));
+        consecutive_errors++;
+        std::this_thread::sleep_for(std::chrono::seconds(std::min(consecutive_errors, 5)));
         continue;
       }
     }
@@ -1710,7 +1714,13 @@ void K4AROS2Device::audioPublisherThread()
     }
     if (frames == -EPIPE)
     {
-      snd_pcm_prepare(audio_pcm_handle_);
+      int prepare_rc = snd_pcm_prepare(audio_pcm_handle_);
+      if (prepare_rc < 0)
+      {
+        RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA prepare failed after overrun: " << snd_strerror(prepare_rc));
+        consecutive_errors++;
+        std::this_thread::sleep_for(std::chrono::seconds(std::min(consecutive_errors, 5)));
+      }
       continue;
     }
     if (frames < 0)
@@ -1719,7 +1729,8 @@ void K4AROS2Device::audioPublisherThread()
       if (recover_rc < 0)
       {
         RCLCPP_ERROR_STREAM(this->get_logger(), "ALSA read error: " << snd_strerror(static_cast<int>(frames)));
-        continue;
+        consecutive_errors++;
+        std::this_thread::sleep_for(std::chrono::seconds(std::min(consecutive_errors, 5)));
       }
       continue;
     }
@@ -1728,6 +1739,8 @@ void K4AROS2Device::audioPublisherThread()
     {
       continue;
     }
+
+    consecutive_errors = 0;
 
     const bool publish_k4a = audio_publisher_ && audio_publisher_->get_subscription_count() > 0;
     const bool publish_common = audio_common_enabled_ && audio_common_publisher_ &&
