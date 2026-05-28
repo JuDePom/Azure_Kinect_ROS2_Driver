@@ -14,6 +14,7 @@
   <depend>std_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>image_transport</depend>
+  <depend>tf2</depend>
   <depend>tf2_ros</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>angles</depend>
@@ -27,6 +28,9 @@
   <exec_depend>libasound2</exec_depend>
   <exec_depend>rosidl_default_runtime</exec_depend>
   <exec_depend>image_proc</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
 
   <member_of_group>rosidl_interface_packages</member_of_group>
 
