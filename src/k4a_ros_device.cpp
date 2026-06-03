@@ -1742,6 +1742,8 @@ void K4AROS2Device::audioPublisherThread()
 
     consecutive_errors = 0;
 
+    const rclcpp::Time stamp = this->now();
+
     const bool publish_k4a = audio_publisher_ && audio_publisher_->get_subscription_count() > 0;
     const bool publish_common = audio_common_enabled_ && audio_common_publisher_ &&
                                 audio_common_publisher_->get_subscription_count() > 0;
@@ -1760,11 +1762,12 @@ void K4AROS2Device::audioPublisherThread()
     if (publish_k4a)
     {
       auto msg = std::make_shared<azure_kinect_ros2_driver::msg::K4aAudio>();
-      msg->header.stamp = this->now();
+      msg->header.stamp = stamp;
       msg->header.frame_id = calibration_data_->tf_prefix_ + audio_frame_id_;
       msg->sample_rate = audio_sample_rate_;
       msg->channels = static_cast<uint8_t>(audio_channels_);
-      msg->frame_samples = static_cast<uint32_t>(frames);
+      msg->format = format_is_s16 ? "s16" : "s32";
+      msg->frame_count = static_cast<uint32_t>(frames);
       msg->data.resize(sample_count);
 
       if (format_is_s16)
@@ -1785,7 +1788,7 @@ void K4AROS2Device::audioPublisherThread()
     if (publish_common)
     {
       audio_common_msgs::msg::AudioStamped msg;
-      msg.header.stamp = this->now();
+      msg.header.stamp = stamp;
       msg.header.frame_id = calibration_data_->tf_prefix_ + audio_frame_id_;
       msg.audio.info.format = audio_common_format_;
       msg.audio.info.channels = static_cast<int32_t>(audio_channels_);
