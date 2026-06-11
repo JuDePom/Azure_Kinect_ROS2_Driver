@@ -468,7 +468,7 @@ K4AROS2Device::K4AROS2Device()
   }
 
 
-  if (this->get_parameter("audio_enabled").as_bool())
+  if (this->get_parameter("audio_enabled").as_bool() && !k4a_playback_handle_)
   {
     audio_publisher_ = create_publisher<azure_kinect_ros2_driver::msg::K4aAudio>(topic_prefix + "audio/raw", audio_qos_);
     RCLCPP_INFO_STREAM(get_logger(),
@@ -651,25 +651,6 @@ k4a_result_t K4AROS2Device::startAudio()
     RCLCPP_WARN_STREAM(this->get_logger(), "Unsupported audio_format '" << format << "'. Using s32.");
     audio_format_ = SND_PCM_FORMAT_S32_LE;
     audio_common_format_ = kAudioCommonFormatInt32;
-  }
-
-  if (!audio_publisher_)
-  {
-    audio_publisher_ = create_publisher<azure_kinect_ros2_driver::msg::K4aAudio>("k4a/audio/raw", video_qos_);
-    RCLCPP_INFO_STREAM(get_logger(),
-                       "Advertised on topic: " << audio_publisher_->get_topic_name());
-  }
-  if (audio_common_enabled_ && !audio_common_publisher_)
-  {
-    audio_common_publisher_ = create_publisher<audio_common_msgs::msg::AudioStamped>("k4a/audio", video_qos_);
-    RCLCPP_INFO_STREAM(get_logger(),
-                       "Advertised on topic: " << audio_common_publisher_->get_topic_name());
-  }
-  if (audio_multiarray_enabled_ && !audio_multiarray_publisher_)
-  {
-    audio_multiarray_publisher_ = create_publisher<std_msgs::msg::Float32MultiArray>("k4a/audio/array", video_qos_);
-    RCLCPP_INFO_STREAM(get_logger(),
-                       "Advertised on topic: " << audio_multiarray_publisher_->get_topic_name());
   }
 
   int rc = snd_pcm_open(&audio_pcm_handle_, audio_device_.c_str(), SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
