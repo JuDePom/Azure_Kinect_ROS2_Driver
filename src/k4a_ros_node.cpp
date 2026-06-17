@@ -49,20 +49,17 @@ int main(int argc, char ** argv)
 
   RCLCPP_INFO(node->get_logger(), "K4A Started");
 
-  if (result == K4A_RESULT_SUCCEEDED)
-  {
-    executor.spin();
+  executor.spin();
 
-    RCLCPP_INFO(node->get_logger(), "ROS Exit Started");
-  }
+  RCLCPP_INFO(node->get_logger(), "ROS Exit Started");
 
   node.reset();
 
-  RCLCPP_INFO(node->get_logger(), "ROS Exit");
+  RCLCPP_INFO(rclcpp::get_logger("k4a_ros2_node"), "ROS Exit");
 
   rclcpp::shutdown();
 
-  RCLCPP_INFO(node->get_logger(), "ROS Shutdown complete");
+  RCLCPP_INFO(rclcpp::get_logger("k4a_ros2_node"), "ROS Shutdown complete");
 
   return 0;
 

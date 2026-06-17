@@ -31,7 +31,6 @@
 
 namespace
 {
-constexpr int kAudioCommonFormatFloat32 = 1;
 constexpr int kAudioCommonFormatInt32 = 2;
 constexpr int kAudioCommonFormatInt16 = 8;
 constexpr float kAudioS16Scale = 1.0f / 32768.0f;
@@ -1170,7 +1169,6 @@ void K4AROS2Device::framePublisherThread()
   calibration_data_->getRgbCameraInfo(depth_rect_camera_info);
   calibration_data_->getDepthCameraInfo(ir_raw_camera_info);
 
-  //while (running_ && rclcpp::ok() && !rclcpp::isShuttingDown())
   RCLCPP_INFO(this->get_logger(), "Starting image grab loop...");
   while (running_ && rclcpp::ok())
   {
@@ -1537,7 +1535,6 @@ void K4AROS2Device::imuPublisherThread()
 
   RCLCPP_DEBUG(this->get_logger(), "Starting IMU read loop.");
 
-  //while (running_ && ros::ok() && !ros::isShuttingDown())
   while (running_ && rclcpp::ok())
   {
     if (k4a_device_)
