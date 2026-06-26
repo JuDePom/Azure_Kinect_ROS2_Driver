@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 import os
+import tempfile
 import xacro
 from ament_index_python.packages import get_package_share_directory
 
@@ -12,24 +13,12 @@ from launch.substitutions import LaunchConfiguration, Command
 import launch.actions
 import launch_ros.actions
 
-def to_urdf(xacro_path, urdf_path=None):
-    """Convert the given xacro file to URDF file.
-    * xacro_path -- the path to the xacro file
-    * urdf_path -- the path to the urdf file
-    """
-    # If no URDF path is given, use a temporary file
-    if urdf_path is None:
-        urdf_path = os.path.join(
-            get_package_share_directory("azure_kinect_ros2_driver"),
-            "urdf",
-            "azure_kinect.urdf")
-    # open and process file
+def to_urdf(xacro_path):
+    """Convert the given xacro file to a URDF file in a temporary location."""
     doc = xacro.process_file(xacro_path)
-    # open the output file
-    out = xacro.open_output(urdf_path)
-    out.write(doc.toprettyxml(indent='  '))
-
-    return urdf_path  # Return path to the urdf file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.urdf', delete=False) as out:
+        out.write(doc.toprettyxml(indent='  '))
+        return out.name
 
 def generate_launch_description():
     # Note: tf_prefix is not supported as an argument to the xacro file for robot/joint state publishers
@@ -66,10 +55,6 @@ def generate_launch_description():
         default_value="WFOV_UNBINNED",
         description="Set the depth camera mode, which affects FOV, depth range, and camera resolution. See Azure Kinect documentation for full details. Valid options: NFOV_UNBINNED, NFOV_2X2BINNED, WFOV_UNBINNED, WFOV_2X2BINNED, and PASSIVE_IR"),
     DeclareLaunchArgument(
-        'depth_unit',
-        default_value="16UC1",
-        description='Depth distance units. Options are: "32FC1" (32 bit float metre) or "16UC1" (16 bit integer millimetre)'),
-    DeclareLaunchArgument(
         'color_enabled',
         default_value="true",
         description="Enable or disable the color camera"),
@@ -97,10 +82,6 @@ def generate_launch_description():
         'point_cloud_in_depth_frame',
         default_value="false", # true
         description="Whether the RGB pointcloud is rendered in the depth frame (true) or RGB frame (false). Will either match the resolution of the depth camera (true) or the RGB camera (false)."),
-    DeclareLaunchArgument( # Not a parameter of the node, rather a launch file parameter
-        'required',
-        default_value="false",
-        description="Argument which specified if the entire launch file should terminate if the node dies"),
     DeclareLaunchArgument(
         'sensor_sn',
         default_value="",
@@ -117,10 +98,6 @@ def generate_launch_description():
         'body_tracking_enabled',
         default_value="false",
         description="If set to true the joint positions will be published as marker arrays"),
-    DeclareLaunchArgument(
-        'body_tracking_smoothing_factor',
-        default_value="0.0",
-        description="Set between 0 for no smoothing and 1 for full smoothing"),
     DeclareLaunchArgument(
         'rescale_ir_to_mono8',
         default_value="false",
@@ -194,7 +171,6 @@ def generate_launch_description():
         parameters=[
             {'depth_enabled': launch.substitutions.LaunchConfiguration('depth_enabled')},
             {'depth_mode': launch.substitutions.LaunchConfiguration('depth_mode')},
-            {'depth_unit': launch.substitutions.LaunchConfiguration('depth_unit')},
             {'color_enabled': launch.substitutions.LaunchConfiguration('color_enabled')},
             {'color_format': launch.substitutions.LaunchConfiguration('color_format')},
             {'color_resolution': launch.substitutions.LaunchConfiguration('color_resolution')},
@@ -206,7 +182,6 @@ def generate_launch_description():
             {'recording_file': launch.substitutions.LaunchConfiguration('recording_file')},
             {'recording_loop_enabled': launch.substitutions.LaunchConfiguration('recording_loop_enabled')},
             {'body_tracking_enabled': launch.substitutions.LaunchConfiguration('body_tracking_enabled')},
-            {'body_tracking_smoothing_factor': launch.substitutions.LaunchConfiguration('body_tracking_smoothing_factor')},
             {'rescale_ir_to_mono8': launch.substitutions.LaunchConfiguration('rescale_ir_to_mono8')},
             {'ir_mono8_scaling_factor': launch.substitutions.LaunchConfiguration('ir_mono8_scaling_factor')},
             {'imu_rate_target': launch.substitutions.LaunchConfiguration('imu_rate_target')},
