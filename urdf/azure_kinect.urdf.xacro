@@ -14,7 +14,7 @@
       <visual>
         <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0" />
         <geometry>
-          <mesh filename="file://$(find azure_kinect_ros_driver)/meshes/akdk_camera.dae" />
+          <mesh filename="package://azure_kinect_ros2_driver/meshes/akdk_camera.dae" />
         </geometry>
       </visual>
       <collision>
@@ -83,7 +83,7 @@
         <visual>
           <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0" />
           <geometry>
-            <mesh filename="file://$(find azure_kinect_ros_driver)/meshes/akdk_camera_cover.dae" />
+            <mesh filename="package://azure_kinect_ros2_driver/meshes/akdk_camera_cover.dae" />
           </geometry>
         </visual>
         <collision>
@@ -108,4 +108,10 @@
     </xacro:if>
 
   </xacro:macro>
+
+  <link name="world" />
+
+  <xacro:azure_kinect parent="world">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+  </xacro:azure_kinect>
 </robot>
