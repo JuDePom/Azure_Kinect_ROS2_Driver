@@ -61,4 +61,12 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 endif()
 
-ament_auto_package(INSTALL_TO_SHARE launch urdf meshes)
+install(FILES
+  launch/driver.launch.py
+  launch/k4a_device_launch.py
+  launch/k4a_test_record_launch.py
+
+  DESTINATION share/${PROJECT_NAME}/launch
+)
+
+ament_auto_package(INSTALL_TO_SHARE urdf meshes)
