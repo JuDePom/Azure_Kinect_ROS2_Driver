@@ -174,8 +174,8 @@ K4AROS2Device::K4AROS2Device()
   std::string pColorFormat = this->declare_parameter<std::string>("color_format", "bgra");
   this->declare_parameter<std::string>("color_resolution", "1536P");
   this->declare_parameter<int>("fps", 30);
-  this->declare_parameter<bool>("point_cloud", true);
-  this->declare_parameter<bool>("rgb_point_cloud", true);
+  this->declare_parameter<bool>("point_cloud", false);
+  this->declare_parameter<bool>("rgb_point_cloud", false);
   this->declare_parameter<bool>("point_cloud_in_depth_frame", true);
 
   this->declare_parameter<std::string>("tf_prefix", std::string());
