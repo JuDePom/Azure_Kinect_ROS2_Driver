@@ -529,6 +529,11 @@ K4AROS2Device::~K4AROS2Device()
 
 k4a_result_t K4AROS2Device::startCameras()
 {
+  if (!k4a_device_ && !k4a_playback_handle_)
+  {
+    return K4A_RESULT_FAILED;
+  }
+
   k4a_device_configuration_t k4a_configuration = K4A_DEVICE_CONFIG_INIT_DISABLE_ALL;
   k4a_result_t result = K4AROSDeviceParams::GetDeviceConfig(&k4a_configuration, this);
 
