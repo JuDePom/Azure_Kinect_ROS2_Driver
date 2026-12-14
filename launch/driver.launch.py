@@ -83,6 +83,22 @@ def generate_launch_description():
         default_value="false", # true
         description="Whether the RGB pointcloud is rendered in the depth frame (true) or RGB frame (false). Will either match the resolution of the depth camera (true) or the RGB camera (false)."),
     DeclareLaunchArgument(
+        'point_cloud_decimation',
+        default_value="1",
+        description="Keep one point every N pixels in x and y (1 = full resolution)"),
+    DeclareLaunchArgument(
+        'point_cloud_compression',
+        default_value="",
+        description="Compress the point cloud before publishing. Valid options: \"\" (none), zlib"),
+    DeclareLaunchArgument(
+        'point_cloud_compression_level',
+        default_value="1",
+        description="zlib compression level, 0 (none) to 9 (best)"),
+    DeclareLaunchArgument(
+        'point_cloud_reliable',
+        default_value="false",
+        description="Publish the point cloud with RELIABLE QoS instead of BEST_EFFORT"),
+    DeclareLaunchArgument(
         'sensor_sn',
         default_value="",
         description="Sensor serial number. If none provided, the first sensor will be selected"),
@@ -178,6 +194,10 @@ def generate_launch_description():
             {'point_cloud': launch.substitutions.LaunchConfiguration('point_cloud')},
             {'rgb_point_cloud': launch.substitutions.LaunchConfiguration('rgb_point_cloud')},
             {'point_cloud_in_depth_frame': launch.substitutions.LaunchConfiguration('point_cloud_in_depth_frame')},
+            {'point_cloud_decimation': launch.substitutions.LaunchConfiguration('point_cloud_decimation')},
+            {'point_cloud_compression': launch.substitutions.LaunchConfiguration('point_cloud_compression')},
+            {'point_cloud_compression_level': launch.substitutions.LaunchConfiguration('point_cloud_compression_level')},
+            {'point_cloud_reliable': launch.substitutions.LaunchConfiguration('point_cloud_reliable')},
             {'sensor_sn': launch.substitutions.LaunchConfiguration('sensor_sn')},
             {'recording_file': launch.substitutions.LaunchConfiguration('recording_file')},
             {'recording_loop_enabled': launch.substitutions.LaunchConfiguration('recording_loop_enabled')},

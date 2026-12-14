@@ -9,6 +9,7 @@ find_package(ament_cmake_auto REQUIRED)
 find_package(k4a REQUIRED)
 find_package(k4arecord REQUIRED)
 find_package(ALSA REQUIRED)
+find_package(ZLIB REQUIRED)
 
 ament_auto_find_build_dependencies(REQUIRED
   rclcpp
@@ -25,6 +26,7 @@ ament_auto_find_build_dependencies(REQUIRED
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/K4aAudio.msg"
+  "msg/K4aPointCloudCompressed.msg"
   DEPENDENCIES std_msgs
 )
 
@@ -39,6 +41,7 @@ target_link_libraries(azure_kinect_node
   cv_bridge::cv_bridge
   k4a::k4a k4arecord
   ${ALSA_LIBRARIES}
+  ZLIB::ZLIB
 )
 
 target_include_directories(azure_kinect_node PRIVATE ${ALSA_INCLUDE_DIRS})
@@ -50,6 +53,7 @@ target_link_libraries(azure_kinect_node ${cpp_typesupport_target})
 
 install(PROGRAMS
   scripts/test_azure_kinect_subscriber.py
+  scripts/points2_decompressor.py
 
   DESTINATION lib/${PROJECT_NAME}
 )

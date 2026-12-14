@@ -31,6 +31,7 @@
 
 namespace
 {
+constexpr int kAudioCommonFormatFloat32 = 1;
 constexpr int kAudioCommonFormatInt32 = 2;
 constexpr int kAudioCommonFormatInt16 = 8;
 constexpr float kAudioS16Scale = 1.0f / 32768.0f;
@@ -177,6 +178,10 @@ K4AROS2Device::K4AROS2Device()
   this->declare_parameter<bool>("point_cloud", false);
   this->declare_parameter<bool>("rgb_point_cloud", false);
   this->declare_parameter<bool>("point_cloud_in_depth_frame", true);
+  this->declare_parameter<int>("point_cloud_decimation", 1);
+  this->declare_parameter<std::string>("point_cloud_compression", "");
+  this->declare_parameter<int>("point_cloud_compression_level", 1);
+  this->declare_parameter<bool>("point_cloud_reliable", false);
 
   this->declare_parameter<std::string>("tf_prefix", std::string());
   std::string pRecordingFile = this->declare_parameter<std::string>("recording_file", "");
@@ -408,6 +413,7 @@ K4AROS2Device::K4AROS2Device()
   }
 
 
+  // TODO: QoS Params
   rmw_qos_reliability_policy_t reliability_policy =
       (pQosReliability == 2) ? RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT
                              : RMW_QOS_POLICY_RELIABILITY_RELIABLE;
@@ -463,7 +469,31 @@ K4AROS2Device::K4AROS2Device()
 
   if (this->get_parameter("point_cloud").as_bool() || this->get_parameter("rgb_point_cloud").as_bool()) {
     process_cloud_ = true;
-    pointcloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(topic_prefix + "points2", video_qos_);
+    rclcpp::QoS cloud_qos = video_qos_;
+    if (this->get_parameter("point_cloud_reliable").as_bool())
+    {
+      // Fragmented clouds survive poorly in BEST_EFFORT; RELIABLE + KeepLast(2)
+      // allows retransmission without accumulating latency.
+      cloud_qos = rclcpp::QoS(rclcpp::KeepLast(2)).reliability(RMW_QOS_POLICY_RELIABILITY_RELIABLE);
+    }
+    pointcloud_publisher_ = create_publisher<sensor_msgs::msg::PointCloud2>(topic_prefix + "points2", cloud_qos);
+    RCLCPP_INFO_STREAM(this->get_logger(), "Advertised on topic: " << pointcloud_publisher_->get_topic_name());
+
+    const std::string compression = this->get_parameter("point_cloud_compression").as_string();
+    if (!compression.empty() && compression != "zlib")
+    {
+      RCLCPP_WARN(this->get_logger(),
+                  "point_cloud_compression='%s' not recognized (only 'zlib' is supported), compression disabled",
+                  compression.c_str());
+    }
+    else if (!compression.empty())
+    {
+      pointcloud_compressed_publisher_ =
+          create_publisher<azure_kinect_ros2_driver::msg::K4aPointCloudCompressed>(topic_prefix + "points2/compressed",
+                                                                                   cloud_qos);
+      RCLCPP_INFO_STREAM(this->get_logger(),
+                         "Advertised on topic: " << pointcloud_compressed_publisher_->get_topic_name());
+    }
   }
 
 
@@ -1028,15 +1058,33 @@ k4a_result_t K4AROS2Device::getPointCloud(const k4a::capture& capture, std::shar
   return fillPointCloud(calibration_data_->point_cloud_image_, point_cloud);
 }
 
+static std::vector<sensor_msgs::msg::PointField> makePointCloud2Fields(bool with_rgb)
+{
+  std::vector<sensor_msgs::msg::PointField> fields;
+  const char* names[4] = { "x", "y", "z", "rgb" };
+  const uint32_t count = with_rgb ? 4u : 3u;
+  for (uint32_t k = 0; k < count; k++)
+  {
+    sensor_msgs::msg::PointField f;
+    f.name = names[k];
+    f.offset = 4 * k;
+    f.datatype = sensor_msgs::msg::PointField::FLOAT32;
+    f.count = 1;
+    fields.push_back(f);
+  }
+  return fields;
+}
+
+// Packed layout written by hand instead of PointCloud2Modifier/Iterator:
+// x:FLOAT32@0, y:FLOAT32@4, z:FLOAT32@8, rgb:FLOAT32@12 -> point_step = 16 bytes
+// (32 with setPointCloud2FieldsByString("xyz","rgb")). rgb packs (r<<16|g<<8|b).
 k4a_result_t K4AROS2Device::fillColorPointCloud(const k4a::image& pointcloud_image, const k4a::image& color_image,
                                                 std::shared_ptr<sensor_msgs::msg::PointCloud2>&  point_cloud)
 {
-  point_cloud->height = pointcloud_image.get_height_pixels();
-  point_cloud->width = pointcloud_image.get_width_pixels();
-  point_cloud->is_dense = false;
-  point_cloud->is_bigendian = false;
+  const uint32_t src_width = pointcloud_image.get_width_pixels();
+  const uint32_t src_height = pointcloud_image.get_height_pixels();
 
-  const size_t point_count = pointcloud_image.get_height_pixels() * pointcloud_image.get_width_pixels();
+  const size_t point_count = src_height * src_width;
   const size_t pixel_count = color_image.get_size() / sizeof(BgraPixel);
   if (point_count != pixel_count)
   {
@@ -1044,43 +1092,52 @@ k4a_result_t K4AROS2Device::fillColorPointCloud(const k4a::image& pointcloud_ima
     return K4A_RESULT_FAILED;
   }
 
-  sensor_msgs::PointCloud2Modifier pcd_modifier(*point_cloud);
-  pcd_modifier.setPointCloud2FieldsByString(2, "xyz", "rgb");
+  const uint32_t dec = static_cast<uint32_t>(
+      std::max<int>(1, static_cast<int>(this->get_parameter("point_cloud_decimation").as_int())));
+  const uint32_t out_width = (src_width + dec - 1) / dec;
+  const uint32_t out_height = (src_height + dec - 1) / dec;
 
-  sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud, "x");
-  sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud, "y");
-  sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud, "z");
-
-  sensor_msgs::PointCloud2Iterator<uint8_t> iter_r(*point_cloud, "r");
-  sensor_msgs::PointCloud2Iterator<uint8_t> iter_g(*point_cloud, "g");
-  sensor_msgs::PointCloud2Iterator<uint8_t> iter_b(*point_cloud, "b");
-
-  pcd_modifier.resize(point_count);
+  point_cloud->height = out_height;
+  point_cloud->width = out_width;
+  point_cloud->is_dense = false;
+  point_cloud->is_bigendian = false;
+  point_cloud->point_step = 16;
+  point_cloud->row_step = 16 * out_width;
+  point_cloud->fields = makePointCloud2Fields(true);
+  point_cloud->data.resize(static_cast<size_t>(point_cloud->row_step) * out_height);
 
   const int16_t* point_cloud_buffer = reinterpret_cast<const int16_t*>(pointcloud_image.get_buffer());
   const uint8_t* color_buffer = color_image.get_buffer();
+  float* out = reinterpret_cast<float*>(point_cloud->data.data());
 
-  for (size_t i = 0; i < point_count; i++, ++iter_x, ++iter_y, ++iter_z, ++iter_r, ++iter_g, ++iter_b)
+  constexpr float kMillimeterToMeter = 1.0 / 1000.0f;
+  const float nan32 = std::numeric_limits<float>::quiet_NaN();
+
+  for (uint32_t oy = 0; oy < out_height; oy++)
   {
-    // Z in image frame:
-    float z = static_cast<float>(point_cloud_buffer[3 * i + 2]);
-    // Alpha value:
-    uint8_t a = color_buffer[4 * i + 3];
-    if (z <= 0.0f || a == 0)
+    const size_t row0 = static_cast<size_t>(oy * dec) * src_width;
+    for (uint32_t ox = 0; ox < out_width; ox++, out += 4)
     {
-      *iter_x = *iter_y = *iter_z = std::numeric_limits<float>::quiet_NaN();
-      *iter_r = *iter_g = *iter_b = 0;
-    }
-    else
-    {
-      constexpr float kMillimeterToMeter = 1.0 / 1000.0f;
-      *iter_x = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 0]);
-      *iter_y = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 1]);
-      *iter_z = kMillimeterToMeter * z;
-
-      *iter_r = color_buffer[4 * i + 2];
-      *iter_g = color_buffer[4 * i + 1];
-      *iter_b = color_buffer[4 * i + 0];
+      const size_t i = row0 + static_cast<size_t>(ox) * dec;
+      // Z in image frame:
+      const float z = static_cast<float>(point_cloud_buffer[3 * i + 2]);
+      // Alpha value:
+      const uint8_t a = color_buffer[4 * i + 3];
+      if (z <= 0.0f || a == 0)
+      {
+        out[0] = out[1] = out[2] = nan32;
+        out[3] = 0.f;
+      }
+      else
+      {
+        out[0] = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 0]);
+        out[1] = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 1]);
+        out[2] = kMillimeterToMeter * z;
+        uint32_t packed = (static_cast<uint32_t>(color_buffer[4 * i + 2]) << 16) |
+                          (static_cast<uint32_t>(color_buffer[4 * i + 1]) << 8) |
+                          static_cast<uint32_t>(color_buffer[4 * i + 0]);
+        std::memcpy(&out[3], &packed, sizeof(float));
+      }
     }
   }
 
@@ -1090,42 +1147,98 @@ k4a_result_t K4AROS2Device::fillColorPointCloud(const k4a::image& pointcloud_ima
 k4a_result_t K4AROS2Device::fillPointCloud(const k4a::image& pointcloud_image,
                                            std::shared_ptr<sensor_msgs::msg::PointCloud2> point_cloud)
 {
-  point_cloud->height = pointcloud_image.get_height_pixels();
-  point_cloud->width = pointcloud_image.get_width_pixels();
+  const uint32_t src_width = pointcloud_image.get_width_pixels();
+  const uint32_t src_height = pointcloud_image.get_height_pixels();
+
+  const uint32_t dec = static_cast<uint32_t>(
+      std::max<int>(1, static_cast<int>(this->get_parameter("point_cloud_decimation").as_int())));
+  const uint32_t out_width = (src_width + dec - 1) / dec;
+  const uint32_t out_height = (src_height + dec - 1) / dec;
+
+  point_cloud->height = out_height;
+  point_cloud->width = out_width;
   point_cloud->is_dense = false;
   point_cloud->is_bigendian = false;
-
-  const size_t point_count = pointcloud_image.get_height_pixels() * pointcloud_image.get_width_pixels();
-
-  sensor_msgs::PointCloud2Modifier pcd_modifier(*point_cloud);
-  pcd_modifier.setPointCloud2FieldsByString(1, "xyz");
-
-  sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud, "x");
-  sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud, "y");
-  sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud, "z");
-
-  pcd_modifier.resize(point_count);
+  point_cloud->point_step = 12;
+  point_cloud->row_step = 12 * out_width;
+  point_cloud->fields = makePointCloud2Fields(false);
+  point_cloud->data.resize(static_cast<size_t>(point_cloud->row_step) * out_height);
 
   const int16_t* point_cloud_buffer = reinterpret_cast<const int16_t*>(pointcloud_image.get_buffer());
+  float* out = reinterpret_cast<float*>(point_cloud->data.data());
 
-  for (size_t i = 0; i < point_count; i++, ++iter_x, ++iter_y, ++iter_z)
+  constexpr float kMillimeterToMeter = 1.0 / 1000.0f;
+  const float nan32 = std::numeric_limits<float>::quiet_NaN();
+
+  for (uint32_t oy = 0; oy < out_height; oy++)
   {
-    float z = static_cast<float>(point_cloud_buffer[3 * i + 2]);
-
-    if (z <= 0.0f)
+    const size_t row0 = static_cast<size_t>(oy * dec) * src_width;
+    for (uint32_t ox = 0; ox < out_width; ox++, out += 3)
     {
-      *iter_x = *iter_y = *iter_z = std::numeric_limits<float>::quiet_NaN();
-    }
-    else
-    {
-      constexpr float kMillimeterToMeter = 1.0 / 1000.0f;
-      *iter_x = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 0]);
-      *iter_y = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 1]);
-      *iter_z = kMillimeterToMeter * z;
+      const size_t i = row0 + static_cast<size_t>(ox) * dec;
+      const float z = static_cast<float>(point_cloud_buffer[3 * i + 2]);
+      if (z <= 0.0f)
+      {
+        out[0] = out[1] = out[2] = nan32;
+      }
+      else
+      {
+        out[0] = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 0]);
+        out[1] = kMillimeterToMeter * static_cast<float>(point_cloud_buffer[3 * i + 1]);
+        out[2] = kMillimeterToMeter * z;
+      }
     }
   }
 
   return K4A_RESULT_SUCCEEDED;
+}
+
+// zlib-compresses the cloud data field and publishes on k4a/points2/compressed.
+// The layout is serialized in `fields` as "name:datatype@offset,...", enough for
+// points2_decompressor.py to rebuild the PointCloud2.
+void K4AROS2Device::publishCompressedPointCloud(const sensor_msgs::msg::PointCloud2& point_cloud)
+{
+  if (!pointcloud_compressed_publisher_ || pointcloud_compressed_publisher_->get_subscription_count() == 0)
+  {
+    return;
+  }
+
+  azure_kinect_ros2_driver::msg::K4aPointCloudCompressed msg;
+  msg.header = point_cloud.header;
+  msg.compression = "zlib";
+  msg.width = point_cloud.width;
+  msg.height = point_cloud.height;
+  msg.point_step = point_cloud.point_step;
+  msg.row_step = point_cloud.row_step;
+  msg.is_dense = point_cloud.is_dense;
+
+  std::string layout;
+  for (const auto& f : point_cloud.fields)
+  {
+    if (!layout.empty())
+    {
+      layout += ",";
+    }
+    layout += f.name + ":" + std::to_string(f.datatype) + "@" + std::to_string(f.offset);
+  }
+  msg.fields = layout;
+  msg.original_size = static_cast<uint32_t>(point_cloud.data.size());
+
+  int level = static_cast<int>(this->get_parameter("point_cloud_compression_level").as_int());
+  level = std::min(9, std::max(0, level));
+
+  uLongf dest_len = compressBound(static_cast<uLong>(point_cloud.data.size()));
+  msg.data.resize(dest_len);
+  const int rc = compress2(msg.data.data(), &dest_len, point_cloud.data.data(),
+                           static_cast<uLong>(point_cloud.data.size()), level);
+  if (rc != Z_OK)
+  {
+    RCLCPP_WARN(this->get_logger(), "zlib compress2() failed (rc=%d), compressed cloud not published", rc);
+    return;
+  }
+  msg.data.resize(dest_len);
+
+  pointcloud_compressed_publisher_->publish(msg);
 }
 
 k4a_result_t K4AROS2Device::getImuFrame(const k4a_imu_sample_t& sample, std::shared_ptr<sensor_msgs::msg::Imu> imu_msg)
@@ -1174,6 +1287,7 @@ void K4AROS2Device::framePublisherThread()
   calibration_data_->getRgbCameraInfo(depth_rect_camera_info);
   calibration_data_->getDepthCameraInfo(ir_raw_camera_info);
 
+  //while (running_ && rclcpp::ok() && !rclcpp::isShuttingDown())
   RCLCPP_INFO(this->get_logger(), "Starting image grab loop...");
   while (running_ && rclcpp::ok())
   {
@@ -1253,6 +1367,54 @@ void K4AROS2Device::framePublisherThread()
     std::shared_ptr<sensor_msgs::msg::PointCloud2> point_cloud =
         std::make_shared<sensor_msgs::msg::PointCloud2>();
 
+    // The cloud is computed first in the cycle so its latency is ~1/fps instead
+    // of (latency of all images + 1/fps); images can tolerate being computed after.
+    const bool raw_cloud_subs = pointcloud_publisher_ && pointcloud_publisher_->get_subscription_count() > 0;
+    const bool compressed_cloud_subs =
+        pointcloud_compressed_publisher_ && pointcloud_compressed_publisher_->get_subscription_count() > 0;
+    if (process_cloud_ && (raw_cloud_subs || compressed_cloud_subs) &&
+        (k4a_device_ || (capture.get_color_image() != nullptr && capture.get_depth_image() != nullptr)))
+    {
+      RCLCPP_DEBUG(this->get_logger(), "Processing point cloud...");
+      if (this->get_parameter("rgb_point_cloud").as_bool())
+      {
+        if (this->get_parameter("point_cloud_in_depth_frame").as_bool())
+        {
+          result = getRgbPointCloudInDepthFrame(capture, point_cloud);
+        }
+        else
+        {
+          result = getRgbPointCloudInRgbFrame(capture, point_cloud);
+        }
+
+        if (result != K4A_RESULT_SUCCEEDED)
+        {
+          RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to get RGB Point Cloud");
+          rclcpp::shutdown();
+          return;
+        }
+      }
+      else if (this->get_parameter("point_cloud").as_bool())
+      {
+        result = getPointCloud(capture, point_cloud);
+
+        if (result != K4A_RESULT_SUCCEEDED)
+        {
+          RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to get Point Cloud");
+          rclcpp::shutdown();
+          return;
+        }
+      }
+
+      if (raw_cloud_subs)
+      {
+        pointcloud_publisher_->publish(*point_cloud);
+      }
+      if (compressed_cloud_subs)
+      {
+        publishCompressedPointCloud(*point_cloud);
+      }
+    }
 
     if (this->get_parameter("depth_enabled").as_bool())
     {
@@ -1445,48 +1607,6 @@ void K4AROS2Device::framePublisherThread()
     }
 
 
-    // Only create pointcloud when we are using a device or we have a synchronized image.
-    // Recordings may not have synchronized captures. In unsynchronized captures skip point cloud.
-    if (process_cloud_ && pointcloud_publisher_->get_subscription_count() > 0 &&
-        (k4a_device_ || (capture.get_color_image() != nullptr && capture.get_depth_image() != nullptr)))
-    {
-    
-      RCLCPP_DEBUG(this->get_logger(), "Processing point cloud...");
-      if (this->get_parameter("rgb_point_cloud").as_bool())
-      {
-        if (this->get_parameter("point_cloud_in_depth_frame").as_bool())
-        {
-          result = getRgbPointCloudInDepthFrame(capture, point_cloud);
-        }
-        else
-        {
-          result = getRgbPointCloudInRgbFrame(capture, point_cloud);
-        }
-
-        if (result != K4A_RESULT_SUCCEEDED)
-        {
-          RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to get RGB Point Cloud");
-          rclcpp::shutdown();
-          return;
-        }
-      }
-      else if (this->get_parameter("point_cloud").as_bool())
-      {
-        result = getPointCloud(capture, point_cloud);
-
-        if (result != K4A_RESULT_SUCCEEDED)
-        {
-          RCLCPP_ERROR_STREAM(this->get_logger(), "Failed to get Point Cloud");
-          rclcpp::shutdown();
-          return;
-        }
-      }
-
-      if (this->get_parameter("point_cloud").as_bool() || this->get_parameter("rgb_point_cloud").as_bool())
-      {
-        pointcloud_publisher_->publish(*point_cloud);
-      }
-    }
     rclcpp::Duration cycle_time = this->now() - cycle_start_time;
 
     // If the cycle took longer than the expected rate (1/fps)
@@ -1540,6 +1660,7 @@ void K4AROS2Device::imuPublisherThread()
 
   RCLCPP_DEBUG(this->get_logger(), "Starting IMU read loop.");
 
+  //while (running_ && ros::ok() && !ros::isShuttingDown())
   while (running_ && rclcpp::ok())
   {
     if (k4a_device_)
@@ -1820,7 +1941,6 @@ void K4AROS2Device::audioPublisherThread()
     }
   }
 }
-
 std::chrono::microseconds K4AROS2Device::getCaptureTimestamp(const k4a::capture& capture)
 {
   // Captures don't actually have timestamps, images do, so we have to look at all the images

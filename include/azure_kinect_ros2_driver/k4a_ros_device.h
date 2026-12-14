@@ -15,6 +15,7 @@
 // Library headers
 //
 #include <alsa/asoundlib.h>
+#include <zlib.h>
 #include <image_transport/camera_publisher.hpp>
 #include <image_transport/image_transport.hpp>
 #include <image_transport/publisher.hpp>
@@ -39,6 +40,7 @@
 #include "azure_kinect_ros2_driver/k4a_calibration_transform_data.h"
 #include "azure_kinect_ros2_driver/k4a_ros_device_params.h"
 #include "azure_kinect_ros2_driver/msg/k4a_audio.hpp"
+#include "azure_kinect_ros2_driver/msg/k4a_point_cloud_compressed.hpp"
 
 
 
@@ -89,6 +91,10 @@ class K4AROS2Device : public rclcpp::Node
     k4a_result_t fillColorPointCloud(const k4a::image& pointcloud_image, const k4a::image& color_image,
                                      std::shared_ptr<sensor_msgs::msg::PointCloud2>& point_cloud);
 
+    // zlib-compressed point cloud on k4a/points2/compressed (no-op when disabled);
+    // invalid (NaN) points are dropped before compression.
+    void publishCompressedPointCloud(const sensor_msgs::msg::PointCloud2& point_cloud);
+
     void framePublisherThread();
     void imuPublisherThread();
     void audioPublisherThread();
@@ -130,6 +136,8 @@ class K4AROS2Device : public rclcpp::Node
     std::shared_ptr<rclcpp::Publisher<std_msgs::msg::Float32MultiArray>> audio_multiarray_publisher_;
 
     std::shared_ptr<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>> pointcloud_publisher_;
+    std::shared_ptr<rclcpp::Publisher<azure_kinect_ros2_driver::msg::K4aPointCloudCompressed>>
+        pointcloud_compressed_publisher_;
 
 
     std::shared_ptr<sensor_msgs::msg::CameraInfo> rgb_raw_camerainfo_msg_;
