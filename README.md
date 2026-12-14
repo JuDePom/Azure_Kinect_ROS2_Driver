@@ -63,6 +63,10 @@ or from a file recorded via `k4arecorder`:
 The microphone array is published on `k4a/audio/raw` using the message `azure_kinect_ros2_driver/msg/K4aAudio`.
 Samples are interleaved by channel and stored as `int32` values. Timestamps are generated when each buffer is read.
 
+The `k4a/audio` topic uses `audio_common_msgs/msg/AudioStamped`, which is **not** in the ROS apt repositories:
+build [mgonzs13/audio_common](https://github.com/mgonzs13/audio_common) (audio_common_msgs 4.0.x) into the same
+workspace as this driver.
+
 If enabled, the driver also publishes:
 
 - `k4a/audio` as `audio_common_msgs/msg/AudioStamped` for compatibility with `audio_common` (ROS 2).
