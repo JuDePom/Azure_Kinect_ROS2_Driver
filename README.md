@@ -14,6 +14,7 @@ This is a port of the ROS1 drivers:
 This ROS node outputs a variety of sensor data, including:
 
 - A PointCloud2, optionally colored using the color camera
+- A zlib-compressed PointCloud2 on `k4a/points2/compressed` (see [Compressed point cloud](#compressed-point-cloud))
 - Raw color, depth and infrared Images, including CameraInfo messages containing calibration information
 - Rectified depth Images in the color camera resolution
 - Rectified color Images in the depth camera resolution
@@ -71,9 +72,45 @@ If enabled, the driver also publishes:
 
 Audio is only supported for live devices (not playback).
 
+### Compressed point cloud
+
+Setting `point_cloud_compression:=zlib` additionally publishes
+`k4a/points2/compressed` as `azure_kinect_ros2_driver/msg/K4aPointCloudCompressed`:
+the PointCloud2 `data` field compressed with zlib, with invalid (NaN) points
+dropped before compression. This is the main bandwidth saving on constrained
+links (Wi-Fi, embedded boards).
+
+Convert back to a standard PointCloud2 with the bundled node:
+
+`ros2 run azure_kinect_ros2_driver points2_decompressor.py`
+
+which republishes on `k4a/points2_decoded` (configurable via the `input_topic`
+and `output_topic` parameters).
+
+Point cloud parameters:
+
+- `point_cloud_compression` (string, default: "") — `""` or `zlib`
+- `point_cloud_compression_level` (int, default: 1) — zlib level 0-9
+- `point_cloud_decimation` (int, default: 1) — keep one pixel every N in x and y
+- `point_cloud_reliable` (bool, default: false) — use RELIABLE QoS on the point cloud topics
+
+### arm64
+
+The driver and the SDK build natively on aarch64 (Raspberry Pi 4/5, NVIDIA
+Jetson Orin/Thor). Build the SDK from the `arm64` branch of the
+[Azure-Kinect-Sensor-SDK](https://github.com/microsoft/Azure-Kinect-Sensor-SDK)
+repo using its `scripts/arm64/build-arm64.sh`, which produces `libk4a1.4`,
+`libk4a1.4-dev` and `k4a-tools` .deb packages, then build this driver normally
+with `colcon build`. On JetPack 6 (Ubuntu 22.04 / ROS 2 Humble), build the SDK
+with `scripts/arm64/Dockerfile.jammy` so the binaries only require glibc 2.35.
+
+The depth engine is a closed-source binary: copy an arm64
+`libdepthengine.so.2.0` to `/usr/lib/aarch64-linux-gnu/libk4a1.4/` and add that
+directory to `/etc/ld.so.conf.d/` (see the SDK `scripts/arm64/README.md`).
+
 Parameters:
 
-- `audio_enabled` (bool, default: true)
+- `audio_enabled` (bool, default: false)
 - `audio_device` (string, default: "") ALSA device name. If empty, the driver attempts to auto-detect a Kinect device.
 - `audio_sample_rate` (int, default: 48000)
 - `audio_channels` (int, default: 7)
